@@ -248,7 +248,7 @@ const redactionOf = (id: string): string | null =>
 
 export const hasRedactionValues = (id: string): boolean => redactionOf(id) !== null;
 
-/** Secret. Only for `production-redaction.ts`. */
+/** Secret. Only for `production-redaction.ts` and `billing/stripe-app-env.ts`. */
 export function loadRedactionValues(id: string): string[] {
   const blob = redactionOf(id);
   return blob === null ? [] : (JSON.parse(decryptSecret(blob)) as string[]);

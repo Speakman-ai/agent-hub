@@ -2,7 +2,7 @@
  * Rows of `stripe-connection-schema.ts`. Keys are encrypted like every other secret of the
  * Hub, and are read with {@link readStripeKeys} only: nothing else here returns one.
  */
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { getOrgsDb } from '../orgs.js';
 import type { ProjectKey } from '../preview/production-domains-store.js';
 import { decryptSecret, encryptSecret } from '../secret-crypto.js';
@@ -11,13 +11,36 @@ import {
   type ManagedPaymentsState,
   type StripeKeyName,
   type StripeMode,
+  type StripeRefused,
 } from '../../shared/utils/billingConnection.js';
 import type { KeyProblem } from './stripe-key-check.js';
 
 type Row = Record<string, any>;
 
 /** What an owner is told about, once each. */
-export type StripeFault = 'keys' | 'managed_payments';
+export type StripeFault = 'keys' | 'managed_payments' | StripeRefused;
+
+/** What the app reported Stripe to refuse. At most one of each kind, the newest. */
+export interface StoredRefusal {
+  what: StripeRefused;
+  since: number;
+  /** When the app last reported it. */
+  lastAt: number;
+  /** When Stripe showed that it is over. */
+  endedAt: number | null;
+  /** When the owner was last told that it began, also of one before this. */
+  toldAt: number | null;
+  /** Where the search for a later checkout of the app goes on. */
+  search?: CheckoutSearch;
+}
+
+/** Checkouts from `from` on and before `to`, newest first, of which those to `after` were read. */
+export interface CheckoutSearch {
+  from: number;
+  to: number;
+  /** The ID of a Checkout Session. */
+  after: string | null;
+}
 
 export interface StripeConnection extends ProjectKey {
   mode: StripeMode;
@@ -42,6 +65,7 @@ export interface StripeConnection extends ProjectKey {
   notified: StripeFault[];
   /** Permissions a real write went through with since these keys were entered. */
   writesConfirmed: string[];
+  refusals: StoredRefusal[];
   connectedBy: string | null;
   connectedAt: number;
 }
@@ -72,7 +96,7 @@ const toConnection = (r: Row): StripeConnection => ({
   ...{ state: r.state, problems: JSON.parse(r.problems) },
   ...{ checkResult: r.check_result, checkDetail: r.check_detail, checkedAt: r.checked_at },
   ...{ nextCheckAt: r.next_check_at, notified: JSON.parse(r.notified) },
-  writesConfirmed: JSON.parse(r.writes_confirmed),
+  ...{ writesConfirmed: JSON.parse(r.writes_confirmed), refusals: JSON.parse(r.refusals) },
   ...{ connectedBy: r.connected_by, connectedAt: r.connected_at },
 });
 
@@ -91,6 +115,12 @@ export const getStripeConnection = (key: ProjectKey, mode: StripeMode): StripeCo
 
 export const listDueStripeConnections = (now: number): StripeConnection[] =>
   select('WHERE next_check_at <= ? ORDER BY next_check_at', now);
+
+/** With something the app reported Stripe to refuse that has not ended. */
+export const listRefusedStripeConnections = (): StripeConnection[] =>
+  select("WHERE refusals != '[]' ORDER BY connected_at").filter((c) =>
+    c.refusals.some((r) => r.endedAt === null),
+  );
 
 export const listStripeConnectionOrgs = (): string[] =>
   getOrgsDb().prepare('SELECT DISTINCT org_id FROM stripe_connections').pluck().all() as string[];
@@ -213,6 +243,8 @@ export type CheckedFields = Pick<
   | 'checkedAt'
   | 'nextCheckAt'
   | 'notified'
+  | 'refusals'
+  | 'writesConfirmed'
 >;
 
 /** False when the keys were changed since, so what was seen is not about them. */
@@ -223,7 +255,7 @@ export const saveStripeCheck = (id: string, c: CheckedFields): boolean =>
           SET managed_state = @managedState, managed_from = @managedFrom, managed_at = @managedAt,
               state = @state, problems = @problems, check_result = @checkResult,
               check_detail = @checkDetail, checked_at = @checkedAt, next_check_at = @nextCheckAt,
-              notified = @notified
+              notified = @notified, refusals = @refusals, writes_confirmed = @writesConfirmed
         WHERE id = @id`,
     )
     .run({
@@ -231,6 +263,8 @@ export const saveStripeCheck = (id: string, c: CheckedFields): boolean =>
       id,
       problems: JSON.stringify(c.problems),
       notified: JSON.stringify(c.notified),
+      refusals: JSON.stringify(c.refusals),
+      writesConfirmed: JSON.stringify(c.writesConfirmed),
     }).changes === 1;
 
 export function deleteStripeConnection(key: ProjectKey, mode: StripeMode): boolean {
@@ -247,12 +281,48 @@ export const saveConfirmedWrites = (id: string, permissions: readonly string[]):
     .prepare('UPDATE stripe_connections SET writes_confirmed = ? WHERE id = ?')
     .run(JSON.stringify(permissions), id);
 
+const hashOf = (appKey: string): string => createHash('sha256').update(appKey).digest('hex');
+
+/** A production instance is started with this app key. */
+export const saveAppKeyGiven = (
+  key: ProjectKey,
+  instanceId: string,
+  appKey: string,
+  now: number,
+): void =>
+  void getOrgsDb()
+    .prepare(
+      `INSERT OR REPLACE INTO stripe_app_keys (instance_id, org_id, project_id, key_hash, given_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(instanceId, key.orgId, key.projectId, hashOf(appKey), now);
+
+/**
+ * Since when an instance has the app key that is connected now. Null when it was started
+ * with another, undefined when nothing was noted at its start. For `appKeySince` alone.
+ */
+export function notedAppKeySince(
+  key: ProjectKey,
+  mode: StripeMode,
+  instanceId: string,
+): number | null | undefined {
+  const row = getOrgsDb()
+    .prepare(
+      `SELECT key_hash, given_at FROM stripe_app_keys
+        WHERE instance_id = ? AND org_id = ? AND project_id = ?`,
+    )
+    .get(instanceId, key.orgId, key.projectId) as Row | undefined;
+  if (!row) return undefined;
+  const keys = readStripeKeys(key, mode);
+  return keys && hashOf(keys.app) === row.key_hash ? (row.given_at as number) : null;
+}
+
 /** Everything of a deleted project. */
 export function purgeStripe(key: ProjectKey): void {
   for (const mode of STRIPE_MODES) changed(key, mode);
   const db = getOrgsDb();
   db.transaction(() => {
-    for (const table of ['connections', 'connection_requests', 'connection_notices']) {
+    for (const table of ['connections', 'connection_requests', 'connection_notices', 'app_keys']) {
       db.prepare(`DELETE FROM stripe_${table} WHERE org_id = ? AND project_id = ?`).run(
         key.orgId,
         key.projectId,

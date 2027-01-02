@@ -60,7 +60,7 @@ import { wakeProductOwner } from './product-owner-wake.js';
 import { automaticWorkOwner, automaticWorkRefusal, automaticWorkStop } from './project-autonomy.js';
 import { readProjectGoals } from './project-goals.js';
 import { readSetupStatus } from './project-setup-status.js';
-import { epicHasToBring } from './setup-status-registry.js';
+import { epicHasToBring, onlyPersonCanFix } from './setup-status-registry.js';
 import type { AgentSeedDeps } from './provisioning/lead-dev-agent.js';
 import { localAutomationOwner } from './session-ownership.js';
 import {
@@ -454,7 +454,8 @@ export function createProductOwner(deps: ProductOwnerDeps): { tick: () => Promis
     const setup = (await deps.readSetupStatus(deps, project, { fresh: true }).catch(() => null))
       ?.filter(
         ({ id, state }) =>
-          state === 'failing' || (state === 'missing' && epicHasToBring(id, project, org)),
+          !onlyPersonCanFix(id) &&
+          (state === 'failing' || (state === 'missing' && epicHasToBring(id, project, org))),
       )
       .map(({ id, label }) => ({ id, label }));
     const inputs = await gatherProductInputs({ project, now, deps });

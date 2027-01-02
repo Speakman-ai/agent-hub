@@ -14,8 +14,18 @@ import { createHmac } from 'node:crypto';
 import { getActiveOrgId } from '../orgs.js';
 import type { ProductionAppPlan } from '../preview/production-app-plan.js';
 import type { ProjectKey } from '../preview/production-domains-store.js';
+import {
+  loadPlan,
+  loadRedactionValues,
+  type ProductionInstance,
+} from '../preview/production-environment-store.js';
 import type { Project } from '../types.js';
-import { getStripeConnection, readStripeKeys } from './stripe-connection-store.js';
+import {
+  getStripeConnection,
+  notedAppKeySince,
+  readStripeKeys,
+  saveAppKeyGiven,
+} from './stripe-connection-store.js';
 import type { StripeMode } from '../../shared/utils/billingConnection.js';
 
 /** The restricted app key. */
@@ -40,6 +50,9 @@ const ownSandboxSecret = (appKey: string): string =>
   `whsec_${createHmac('sha256', appKey).update('agent-hub billing check').digest('hex')}`;
 
 const onOff = (on: boolean): string => (on ? 'on' : 'off');
+
+const takesKey = (plan: ProductionAppPlan): boolean =>
+  plan.services.some((s) => Object.values(s.env).some((v) => v.includes(KEY_PLACEHOLDER)));
 
 const LIVE_KEY = /(?:sk|rk)_(?:org_)?live_/;
 const SANDBOX_KEY = /(?:sk|rk)_(?:org_)?test_/;
@@ -106,6 +119,44 @@ export function withStripeKeys(key: ProjectKey, plan: ProductionAppPlan): Produc
       ),
     })),
   };
+}
+
+/**
+ * Remember which app key an instance is started with, when `plan` takes one. Call it with
+ * the plan {@link withStripeKeys} gets, at the same moment.
+ */
+export function noteAppKeyGiven(
+  key: ProjectKey,
+  instanceId: string,
+  plan: ProductionAppPlan,
+  now: number,
+): void {
+  const app = takesKey(plan) && appSecrets(key, 'live')?.app;
+  if (app) saveAppKeyGiven(key, instanceId, app, now);
+}
+
+/**
+ * Since when an instance has the live app key that is connected now, or null when it has
+ * another or that cannot be shown.
+ *
+ * One that was started before keys were noted is told by the secrets it was given, which
+ * are kept to mask its output. That list grows with each start and begins with that of the
+ * version it was copied from, so the key being in it is not enough: it has to be the only
+ * Stripe key there, or the instance was made after the key was entered.
+ */
+export function appKeySince(instance: ProductionInstance): number | null {
+  const noted = notedAppKeySince(instance, 'live', instance.id);
+  if (noted !== undefined) return noted;
+  try {
+    const live = getStripeConnection(instance, 'live');
+    const keys = live && readStripeKeys(instance, 'live');
+    if (!keys || !takesKey(loadPlan(instance.id))) return null;
+    const given = new Set(loadRedactionValues(instance.id).filter((v) => LIVE_KEY.test(v)));
+    if (!given.has(keys.app)) return null;
+    return given.size === 1 || instance.createdAt > live.connectedAt ? instance.createdAt : null;
+  } catch {
+    return null;
+  }
 }
 
 /** What must be masked in anything the production app prints. */

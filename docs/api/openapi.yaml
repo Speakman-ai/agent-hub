@@ -1171,6 +1171,31 @@ components:
             - state
             - from
             - at
+        refusals:
+          type: array
+          items:
+            type: object
+            properties:
+              what:
+                type: string
+                enum:
+                  - checkout
+                  - checkout_permission
+                  - portal_permission
+              since:
+                type: number
+              lastAt:
+                type: number
+                description: When the app last reported it.
+            required:
+              - what
+              - since
+              - lastAt
+          description: "What the running app reports that Stripe refuses it, which Stripe has not confirmed. `checkout`: checkouts, for a reason Stripe does not name. The others: the app key has no Write on Checkout Sessions or Customer Portal. Empty for a sandbox."
+        appHasKey:
+          type: boolean
+          nullable: true
+          description: Whether the running app is known to have been started with this app key. When false, what Stripe refuses it is not in `refusals` before its next deploy or start. Null for a sandbox and while no app runs.
         unconfirmedWrites:
           type: array
           items:
@@ -1205,6 +1230,8 @@ components:
         - problems
         - lastCheck
         - managedPayments
+        - refusals
+        - appHasKey
         - unconfirmedWrites
         - connectedAt
         - sharedWith

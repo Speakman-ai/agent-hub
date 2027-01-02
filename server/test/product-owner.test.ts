@@ -782,6 +782,8 @@ describe('what comes first', () => {
     const w = await world();
     w.rows = [
       { id: 'qa_readiness', label: 'QA', state: 'failing', reason: 'x' } as SetupStatusItem,
+      // Only a person can change a key or a Stripe setting, so no ticket has to.
+      { id: 'stripe_account', label: 'Stripe', state: 'failing', reason: 'x' } as SetupStatusItem,
     ];
     const fix = { title: 'Repair QA', description: `${TICKET}\n- setup:qa_readiness` };
     const bug = { title: 'Wrong total', labels: 'bug' };
@@ -793,6 +795,7 @@ describe('what comes first', () => {
     await w.go();
     const problems = w.answers[0]!.body.problems!.join('\n');
     expect(problems).toContain('setup:qa_readiness');
+    expect(problems).not.toContain('stripe_account');
     expect(problems).toContain('"Search"');
     await w.tick(HOUR);
     await w.go();

@@ -556,6 +556,15 @@ export function publicUrlOf(projectId: string, orgId = getActiveOrgId()): string
   return `https://${servedNames(key).primary ?? `${label}.${edge.appsBase}`}`;
 }
 
+/** Every hostname the app answers at now: the built-in one and those of its domains. */
+export function hostnamesOf(key: ProjectKey): string[] {
+  const edge = publicEdge();
+  const label = edge && getAddressLabel(key);
+  return label
+    ? [`${label}.${edge.appsBase}`, ...servedNames(key).domains.map((d) => d.hostname)]
+    : [];
+}
+
 function nameWire(
   n: ProductionDomain['names'][number],
   edge: PublicEdge,

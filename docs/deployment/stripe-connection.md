@@ -52,7 +52,44 @@ Access policies can limit a key to addresses. That is the person's choice: the H
 - On connect the person confirms it, and for the live account has to.
 - On every check the Hub looks at the newest Checkout Session. When it was made after the keys were entered, its `managed_payments.enabled` says whether Managed Payments was used. `true` is shown as seen by Stripe. `false` is reported to the owner as turned off. A missing value says nothing.
 
-If Stripe refuses new checkouts because Managed Payments was turned off, no session is made and this check has nothing to see. The app sees the refusal first.
+If Stripe refuses new checkouts, no session is made and this check has nothing to see. The app sees the refusal first, and the next section says how the Hub hears of it.
+
+## When Stripe refuses the app
+
+The app prints [one fixed line](billing-baseline.md#the-line-an-app-prints-when-stripe-refuses) when Stripe refuses to create a checkout or portal session. The Hub reads it where the output of the production app is stored. The app cannot reach the Hub, and neither key is widened for this.
+
+What a line means is one table, `classifyRefusal` in `server/billing/stripe-refusals.ts`. The first row that fits counts:
+
+| Status             | Type                                           | Code                                                                       | Means                                       | What changes                                      |
+| ------------------ | ---------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
+| 403                | `invalid_request_error`                        | `more_permissions_required`                                                | The app key lacks Write on that permission  | Reported for Checkout Sessions or Customer Portal |
+| 401                | any                                            | any                                                                        | The key is not accepted                     | Nothing: the daily check finds it                 |
+| 409, 424, 429, 5xx | any                                            | any                                                                        | Passes by itself                            | Nothing                                           |
+| any                | `api_error`, `card_error`, `idempotency_error` | any                                                                        | Something else                              | Nothing                                           |
+| any                | any                                            | a code of Stripe's list, such as `resource_missing` or `parameter_unknown` | Something else, mostly a fault of the app   | Nothing                                           |
+| 400                | `invalid_request_error`                        | none, for a checkout                                                       | Checkouts are refused, and why is not known | Reported as "Checkouts refused"                   |
+| any                | any                                            | any other                                                                  | Not known                                   | Nothing                                           |
+
+**Managed Payments has no row.** Stripe documents no status, type or code for a session that asks for it on an account where it is not active, neither in its guides nor in its error codes or its OpenAPI description. What users report about Managed Payments are 400s without a code, which a parameter it does not take gives as well. So the Hub says that checkouts are refused, names Managed Payments as one cause to look at, and does not say that it is off. Its support page adds that the Dashboard setting is a default and that "an explicit API setting takes precedence", so turning that off may refuse nothing. Once the real answer was seen (step 10 of the [hand check](billing-baseline.md)), it can get a row.
+
+### What counts
+
+A line is a claim: agents wrote the app, and a visitor may get it to print things.
+
+- It has to be the whole line in exactly the documented format, at most 256 characters.
+- It has to come from the instance visitors get now, started with the app key that is connected now, and be from after the keys were entered. Output of pull request and QA environments does not pass here. Keys that were replaced meanwhile make it count for nothing. Which key an instance was started with is noted at each start. For one that runs since before that was noted, it follows from the secrets kept to mask its output. When the running app has another key, or that cannot be shown, the Payments page says that nothing is reported until the app is deployed or started again.
+- Nothing of it is shown, stored or sent on. Every text is the Hub's own.
+- Before it counts, the Hub sends one read request with the app key, which the daily check uses for checkouts too; the Hub key has no permission there. If Stripe denies the read, or the key, the ordinary check runs and its answer is the one that is kept. A checkout of this app since the refusal, or in the ten minutes before it, contradicts the line, and it is dropped. Otherwise it is kept as "reported by the app, not confirmed by Stripe", also when Stripe gives no answer.
+
+### How it ends
+
+Only Stripe can end it. While a refusal stands, the Hub looks for a checkout of the app every ten minutes. One from after the last refusal, or from the ten minutes before it, ends it. If the app of this instance has the connected key, that also confirms Write on Checkout Sessions. Only the app's own checkouts count, those whose `success_url` is at one of its addresses and that no Payment Link made: the account can also have some of another project or of an app outside Agent Hub, made with other keys. So the Hub reads every checkout since the refusal, at most 500 per look, and goes on from that place in the next one, so many others cannot hide the one that ends it. The owner is told of a new refusal only once the ten minutes before it were read to the end.
+
+Stripe has no list of portal sessions. So nothing can show that a portal opened: that fault ends when the keys are entered again, and Customer Portal stays "not yet confirmed for writing".
+
+The owner is told once when it begins and once when it ends, and of a new beginning at most once a day for each of the three kinds. It is on the Payments page, as Unknown in the setup status and in the part of the operations report that waits for the owner. It becomes no work: only a person can change the Dashboard or a key, so the product owner plans nothing for the two Stripe rows of the setup status, and no card is filed from a line an app printed.
+
+**What a forged line can cause:** one notice a day for each kind, a wrong label on the Payments page, the setup status and the report until the next checkout (for the portal until the keys are entered again), and a read request every ten minutes. It cannot change a setting, a key, a price or a plan, disconnect the account, pause the project, hold a deploy or file a card. It cannot end a fault either.
 
 ## Sandboxes
 
@@ -84,7 +121,7 @@ Replacing keys: the Hub uses the new Hub key at once. A running app keeps its ol
 In `server/billing/`:
 
 - `stripeFor(key, 'live' | 'sandbox')`: a client with the Hub key, or why there is none. It reads, and writes products and prices.
-- `stripeStatus(key, mode)`: connected or not, problems, Managed Payments, last check.
+- `stripeStatus(key, mode)`: connected or not, problems, Managed Payments, what the app reports, last check.
 - `planOfPrice(key, mode, priceId)` in `plan-catalog.ts`: the plan behind a price. Plans are described in [plans-and-prices.md](plans-and-prices.md).
 - `withStripePlaceholders`, `withStripeKeys`, `withTestStripe` in `stripe-app-env.ts`: the app key's way into environments.
 - `setStripeTransport`: a stand-in for tests. None may call Stripe.
@@ -117,7 +154,8 @@ Read 2027-01-01:
 
 - Keys, prefixes, elevated risk, access policies: <https://docs.stripe.com/keys>, <https://docs.stripe.com/keys/restricted-api-keys>
 - Permission per endpoint: <https://docs.stripe.com/keys/permissions-reference>, and what each includes: <https://docs.stripe.com/stripe-apps/reference/permissions>
-- Errors: <https://docs.stripe.com/api/errors>, <https://docs.stripe.com/error-codes>
+- Errors: <https://docs.stripe.com/api/errors>, <https://docs.stripe.com/error-codes>. The code `more_permissions_required` is not in that list and is seen in user reports only: <https://github.com/steve-lomnes/cosimo/issues/58>, <https://github.com/thachp/podster/pull/1013>
+- 400s of Managed Payments without a code, in user reports: <https://github.com/truongpx396/intel-payment/pull/27>, and that the answer of an account without it is not documented: <https://github.com/Itegro-GmbH/code-reviewer/pull/691>
 - Managed Payments: <https://docs.stripe.com/payments/managed-payments/set-up>, <https://docs.stripe.com/payments/managed-payments/eligibility>, <https://support.stripe.com/questions/change-your-managed-payments-auto-enablement-setting>, <https://docs.stripe.com/api/checkout/sessions/object>
 - Sandboxes: <https://docs.stripe.com/sandboxes/dashboard/manage>, <https://docs.stripe.com/sandboxes/dashboard/sandbox-settings>
 - Webhooks: <https://docs.stripe.com/webhooks>

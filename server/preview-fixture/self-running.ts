@@ -156,7 +156,7 @@ import {
   type SeedSecurity,
 } from './security.js';
 import { REVENUE_PROJECTS, keepReadingRevenue, seedRevenue, type SeedRevenue } from './revenue.js';
-import { seedStripe, startStripeStandIn, type SeedStripe } from './stripe.js';
+import { seedOrdinaryRefusal, seedStripe, startStripeStandIn, type SeedStripe } from './stripe.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
   ASKS_FOR_DOMAIN,
@@ -1171,6 +1171,54 @@ const PROJECTS: Array<{
     stripe: 'managed-off',
   },
   {
+    id: 'self-running-payments-checkout-refused',
+    name: 'Self-running (payments, Stripe refuses checkouts)',
+    color: '#635BFF',
+    icon: '⛔',
+    epics: [],
+    stripe: 'checkout-refused',
+  },
+  {
+    id: 'self-running-payments-checkout-other-error',
+    name: 'Self-running (payments, one checkout failed for another reason)',
+    color: '#635BFF',
+    icon: '🧾',
+    epics: [],
+    stripe: 'checkout-other-error',
+  },
+  {
+    id: 'self-running-payments-checkout-again',
+    name: 'Self-running (payments, checkouts work again)',
+    color: '#635BFF',
+    icon: '✅',
+    epics: [],
+    stripe: 'checkout-again',
+  },
+  {
+    id: 'self-running-payments-app-key-checkout',
+    name: 'Self-running (payments, app key cannot start checkouts)',
+    color: '#635BFF',
+    icon: '🗝️',
+    epics: [],
+    stripe: 'app-key-checkout',
+  },
+  {
+    id: 'self-running-payments-app-key-portal',
+    name: 'Self-running (payments, app key cannot open the portal)',
+    color: '#635BFF',
+    icon: '🚪',
+    epics: [],
+    stripe: 'app-key-portal',
+  },
+  {
+    id: 'self-running-payments-app-key-fixed',
+    name: 'Self-running (payments, app key can start checkouts again)',
+    color: '#635BFF',
+    icon: '🔧',
+    epics: [],
+    stripe: 'app-key-fixed',
+  },
+  {
     id: 'self-running-payments-price-applied',
     name: 'Self-running (payments, price changed by its product owner)',
     color: '#635BFF',
@@ -2169,6 +2217,7 @@ export async function seedSelfRunningProjects(opts: {
       ...{ send, broadcast, projectId: ordinary.id, by: 'schedule' },
       agentId: ordinary.agents[0]!.id,
     });
+    seedOrdinaryRefusal(ordinary.id);
   }
   keepReadingRevenue(broadcast);
   await seedDescribedProject(send);

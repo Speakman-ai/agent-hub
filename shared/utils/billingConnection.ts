@@ -70,6 +70,21 @@ export const STRIPE_WEBHOOK_EVENTS = [
 /** `unknown`: nobody confirmed it and Stripe showed nothing that says so. */
 export type ManagedPaymentsState = 'active' | 'off' | 'unknown';
 
+/**
+ * What an app can report that Stripe refuses it. `checkout`: checkouts, without a reason.
+ * The others: the app key has no Write on that permission.
+ */
+export const STRIPE_REFUSED = ['checkout', 'checkout_permission', 'portal_permission'] as const;
+export type StripeRefused = (typeof STRIPE_REFUSED)[number];
+
+/** Reported by the app and not confirmed by Stripe. What Stripe confirms is a problem. */
+export interface StripeRefusalWire {
+  what: StripeRefused;
+  since: number;
+  /** When the app last reported it. */
+  lastAt: number;
+}
+
 export interface StripeConnectionWire {
   mode: StripeMode;
   accountId: string;
@@ -93,6 +108,13 @@ export interface StripeConnectionWire {
     from: 'stripe' | 'person' | null;
     at: number | null;
   };
+  /** What the running app reports that Stripe refuses it. Empty for a sandbox. */
+  refusals: StripeRefusalWire[];
+  /**
+   * Whether the running app was started with this app key. Only then is it known whether
+   * Stripe refuses it. Null for a sandbox and while no app runs.
+   */
+  appHasKey: boolean | null;
   /**
    * Permissions no write has gone through with since these keys were entered. The checks
    * only read, so until then it is the word of the person that the key has Write.
@@ -158,6 +180,9 @@ export const BILLING_COPY = {
   connected: 'Connected',
   broken: 'Key problem',
   managedOff: 'Managed Payments off',
+  refused: 'Checkouts refused',
+  appWithoutKey:
+    'The running app was not started with this App key, or Agent Hub cannot tell. Until the app is deployed or started again, you are not told here when Stripe refuses a checkout or the customer portal.',
   managedPayments: 'Managed Payments',
   lastCheck: 'Last check',
   liveHint: 'Only the production app gets the live app key, and only when its host starts it.',
@@ -221,12 +246,29 @@ export function connectSteps(mode: StripeMode, webhookUrl: string | null): strin
 
 const at = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
-export function managedPaymentsNote({
-  expected,
-  state,
-  from,
-  at: when,
-}: StripeConnectionWire['managedPayments']) {
+const REFUSAL_TEXTS: Record<StripeRefused, string> = {
+  checkout:
+    'Stripe refuses live checkouts and does not say why. See whether Managed Payments is active in the Stripe Dashboard. If it is, the app asks for something Stripe does not take.',
+  checkout_permission:
+    'The App key does not have Write on "Checkout Sessions", so nobody can pay. Set it in the Stripe Dashboard.',
+  portal_permission:
+    'The App key does not have Write on "Customer Portal", so subscribers cannot open it. Set it in the Stripe Dashboard and enter the keys again here.',
+};
+
+/** What the app reports, in full sentences. */
+export const refusalNote = ({ what, lastAt }: StripeRefusalWire): string =>
+  `${REFUSAL_TEXTS[what]} Reported by the app, last at ${at(lastAt)} UTC, and not confirmed by Stripe.`;
+
+export function managedPaymentsNote(
+  { expected, state, from, at: when }: StripeConnectionWire['managedPayments'],
+  refusals: readonly StripeRefusalWire[] = [],
+): string {
+  const refused = refusals.find((r) => r.what === 'checkout');
+  if (refused && state !== 'off') {
+    const before =
+      state === 'active' && when !== null ? ` It was active on ${at(when).slice(0, 10)}.` : '';
+    return `Not certain. Stripe has refused live checkouts since ${at(refused.since)} UTC, which can mean that it is not active.${before}`;
+  }
   const day = when === null ? '' : ` ${at(when).slice(0, 10)}`;
   if (state === 'active') {
     return from === 'stripe'
@@ -249,8 +291,12 @@ export function connectionBadge(c: StripeConnectionWire | null): {
   if (!c) return { label: BILLING_COPY.notConnected, tone: 'none' };
   if (c.state === 'broken') return { label: BILLING_COPY.broken, tone: 'error' };
   const { state, expected } = c.managedPayments;
-  return state === 'off' && expected
-    ? { label: BILLING_COPY.managedOff, tone: 'error' }
+  if (c.refusals.some((r) => r.what !== 'checkout')) {
+    return { label: BILLING_COPY.broken, tone: 'error' };
+  }
+  if (state === 'off' && expected) return { label: BILLING_COPY.managedOff, tone: 'error' };
+  return c.refusals.length
+    ? { label: BILLING_COPY.refused, tone: 'error' }
     : { label: BILLING_COPY.connected, tone: 'ok' };
 }
 

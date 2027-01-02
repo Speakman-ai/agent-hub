@@ -382,6 +382,11 @@ export function initOrgsDb(): void {
   orgsDb.exec(PRODUCTION_DATABASE_SCHEMA);
   orgsDb.exec(PRODUCTION_DOMAINS_SCHEMA);
   orgsDb.exec(STRIPE_CONNECTION_SCHEMA);
+  try {
+    orgsDb.exec("ALTER TABLE stripe_connections ADD COLUMN refusals TEXT NOT NULL DEFAULT '[]'");
+  } catch {
+    /* column already present */
+  }
   orgsDb.exec(PLAN_CATALOG_SCHEMA);
   try {
     orgsDb.exec('ALTER TABLE billing_plan_changes ADD COLUMN asked_about TEXT');

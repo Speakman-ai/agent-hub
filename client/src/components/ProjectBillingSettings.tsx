@@ -18,6 +18,7 @@ import {
   disconnectConfirm,
   lastCheckNote,
   managedPaymentsNote,
+  refusalNote,
   sharedAccountWarning,
   unconfirmedWritesNote,
   type StripeConnectionWire,
@@ -279,17 +280,18 @@ function Mode({
             <span className="text-gray-200">{c.accountId}</span>, {STRIPE_KEY_LABELS.hub} ending in{' '}
             {c.hubKeyLast4}, {STRIPE_KEY_LABELS.app} ending in {c.appKeyLast4}
           </p>
-          {c.problems.map((p) => (
+          {[...c.problems, ...c.refusals.map(refusalNote)].map((p) => (
             <p key={p} className="text-red-400">
               {p}
             </p>
           ))}
           <p className={c.managedPayments.state === 'off' && mode === 'live' ? 'text-red-400' : ''}>
-            {BILLING_COPY.managedPayments}: {managedPaymentsNote(c.managedPayments)}
+            {BILLING_COPY.managedPayments}: {managedPaymentsNote(c.managedPayments, c.refusals)}
           </p>
           <p>
             {BILLING_COPY.lastCheck}: {lastCheckNote(c.lastCheck)}
           </p>
+          {c.appHasKey === false && <p className="text-amber-400">{BILLING_COPY.appWithoutKey}</p>}
           {writes && (
             <p className="text-amber-400" data-testid={`billing-writes-${mode}`}>
               {writes}

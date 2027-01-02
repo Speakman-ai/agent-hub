@@ -28,7 +28,7 @@ An app on the Hub's hosting cannot reach the Hub. So when Stripe refuses to crea
 AGENT_HUB_STRIPE_REFUSED session=<checkout or portal> status=<HTTP status> type=<error type> code=<error code, or none>
 ```
 
-The format, a function that writes it and the expression that matches a whole line are in `server/billing/stripe-refusal-line.ts`, and nowhere else. Every value is a number or one word of Stripe's own lists, so nothing about a customer fits in. Status 403 means that the app key lacks a permission. Stripe's docs do not say which error comes when Managed Payments is off, so no code is named for it.
+The format, a function that writes it and the expression that matches a whole line are in `server/billing/stripe-refusal-line.ts`, and nowhere else. Every value is a number or one word of Stripe's own lists, so nothing about a customer fits in. What the Hub makes of it is in [stripe-connection.md](stripe-connection.md#when-stripe-refuses-the-app). Stripe's docs do not say which error comes when Managed Payments is off, so no code is named for it.
 
 ## The two checks
 

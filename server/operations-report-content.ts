@@ -25,6 +25,7 @@ import './operations-report-sections/visitor-sources.js';
 import './operations-report-sections/app-email.js';
 import './operations-report-sections/outreach.js';
 import './operations-report-sections/billing-baseline.js';
+import './operations-report-sections/stripe-account.js';
 import './operations-report-sections/security.js';
 import './operations-report-sections/outreach-drafts.js';
 import './product-owner-report.js';

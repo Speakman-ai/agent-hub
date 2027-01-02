@@ -8,6 +8,7 @@
  * Only for projects created with the self-running option. The requests visitors make are
  * a stream of their own on the edge and do not come through here.
  */
+import { hearStripeRefusals } from '../billing/stripe-refusals.js';
 import {
   MAX_OUTPUT_LINES,
   OUTPUT_TIME,
@@ -164,10 +165,11 @@ export function storeOutput(args: {
     'agent_hub.instance': instance.id,
     ...(instance.commitSha ? { 'commit.sha': instance.commitSha } : {}),
   };
-  const records: AhLogRecordInput[] = lines.map((l) => ({
+  const masked = lines.map((l) => ({ ...l, body: mask(wholeLineOrNote(l.text)) }));
+  const records: AhLogRecordInput[] = masked.map((l) => ({
     timeUnixNano: nanos(l.at),
     severityNumber: severityOfLine(l.text),
-    body: mask(wholeLineOrNote(l.text)),
+    body: l.body,
     attributes: { ...about, 'log.iostream': l.stream },
   }));
   if (batch.cut) {
@@ -194,5 +196,12 @@ export function storeOutput(args: {
   }
   // Together, or a failed write or a crash in between would lose lines or store them twice.
   const stored = writeLogRecordsNow(rows, () => setOutputCursor(instance.id, service, last.at));
-  return stored ? last.at : after;
+  if (!stored) return after;
+  hearStripeRefusals(
+    project,
+    instance,
+    masked.map(({ at, body }) => ({ at, text: body })),
+    now,
+  );
+  return last.at;
 }

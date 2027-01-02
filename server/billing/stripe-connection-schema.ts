@@ -7,7 +7,11 @@
  * the keys, so that a check that was under way cannot write about keys that are gone.
  * `state` and `problems` are from the last check that gave an answer, `check_*` from the
  * last try. `notified` lists the faults the owner was told about and that still stand.
+ * `refusals` lists what the running app reported Stripe to refuse (`stripe-refusals.ts`).
  * `writes_confirmed` lists the permissions a real write went through with, for these keys.
+ *
+ * `stripe_app_keys` has a hash of the app key each production instance was started with,
+ * since a running app keeps the one it has when a person enters another.
  */
 export const STRIPE_CONNECTION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS stripe_connections (
@@ -34,6 +38,7 @@ export const STRIPE_CONNECTION_SCHEMA = `
     next_check_at     INTEGER NOT NULL,
     notified          TEXT NOT NULL DEFAULT '[]',
     writes_confirmed  TEXT NOT NULL DEFAULT '[]',
+    refusals          TEXT NOT NULL DEFAULT '[]',
     connected_by      TEXT,
     connected_at      INTEGER NOT NULL,
     PRIMARY KEY (org_id, project_id, mode)
@@ -62,5 +67,12 @@ export const STRIPE_CONNECTION_SCHEMA = `
     body       TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     sent_at    INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS stripe_app_keys (
+    instance_id TEXT PRIMARY KEY,
+    org_id      TEXT NOT NULL,
+    project_id  TEXT NOT NULL,
+    key_hash    TEXT NOT NULL,
+    given_at    INTEGER NOT NULL
   );
 `;

@@ -1,12 +1,12 @@
 /**
  * The Stripe account of the app and the sandbox its test environments use. Without one the
  * app launches free, so that is missing and never failing. Failing: the last check that got
- * an answer found a key or Managed Payments not in order.
+ * an answer found a key or Managed Payments not in order. What only the app says is Unknown.
  */
 import { stripeStatus } from '../billing/stripe-connection.js';
 import { orgIdOfHandle } from '../org-databases.js';
 import { registerSetupItem, type SetupCheckResult } from '../setup-status-registry.js';
-import type { StripeMode } from '../../shared/utils/billingConnection.js';
+import { refusalNote, type StripeMode } from '../../shared/utils/billingConnection.js';
 
 const MISSING: Record<StripeMode, string> = {
   live: 'Not connected, so the app launches free. Only a person can connect one, in Project settings, Payments.',
@@ -22,6 +22,7 @@ function standing(projectId: string, orgId: string, mode: StripeMode): SetupChec
   if (mode === 'live' && s.managedPayments === 'off') {
     return { state: 'failing', reason: 'The newest checkout was made without Managed Payments.' };
   }
+  if (s.refusals.length) return { state: 'unknown', reason: s.refusals.map(refusalNote).join(' ') };
   const reason = `${s.accountId} is connected.`;
   return {
     state: 'ready',
@@ -31,7 +32,7 @@ function standing(projectId: string, orgId: string, mode: StripeMode): SetupChec
 
 const row = (id: string, label: string, order: number, mode: StripeMode): void =>
   void registerSetupItem({
-    ...{ id, label, order },
+    ...{ id, label, order, onlyPerson: true },
     check: ({ project, org }) => standing(project.id, orgIdOfHandle(org), mode),
   });
 

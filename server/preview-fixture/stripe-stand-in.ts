@@ -64,9 +64,9 @@ const LESS: Record<StripeKeyName, string> = {
 };
 
 const KEY = /^rk_(live|test)_(hub|app)_([a-z]+)_([a-zA-Z0-9]+)$/;
-const error = (status: number, message: string) => ({
+const error = (status: number, message: string, code?: string) => ({
   status,
-  body: { error: { type: 'invalid_request_error', message } },
+  body: { error: { type: 'invalid_request_error', message, ...(code && { code }) } },
 });
 
 type StandInObject = Record<string, unknown> & { id: string; active: boolean };
@@ -77,7 +77,7 @@ let made = 0;
 
 /** Start with an empty account. */
 export function emptyStripeStandIn(): void {
-  for (const map of [objects, answered, subscribers]) map.clear();
+  for (const map of [objects, answered, subscribers, checkouts]) map.clear();
 }
 /** Of one kind, such as `/v1/prices`, in every account or in the one named. */
 export const standInObjects = (path: string, account = ''): StandInObject[] =>
@@ -126,6 +126,21 @@ function write(
   return { status: 200, body: object };
 }
 
+const checkouts = new Map<string, Array<Record<string, unknown>>>();
+/** Somebody started a live checkout in this account. */
+export function standInCheckout(
+  accountId: string,
+  at: number,
+  { managed = true, returnsTo = 'https://shop.example-apps.com', paymentLink = '' } = {},
+): void {
+  const session = {
+    ...{ id: `cs_${++made}`, object: 'checkout.session', created: Math.floor(at / 1000) },
+    ...{ managed_payments: { enabled: managed }, success_url: `${returnsTo}/billing/done` },
+    payment_link: paymentLink || null,
+  };
+  checkouts.set(accountId, [session, ...(checkouts.get(accountId) ?? [])]);
+}
+
 const list = (data: unknown[]) => ({
   status: 200,
   body: { object: 'list', data, has_more: false },
@@ -166,6 +181,7 @@ export const stripeStandIn: StripeTransport = async ({
     return error(
       403,
       `The provided key '${masked}' does not have the required permissions for this endpoint on account '${account}'.`,
+      'more_permissions_required',
     );
   }
   if (path === '/v1/prices' && params.product) {
@@ -180,8 +196,9 @@ export const stripeStandIn: StripeTransport = async ({
   const body = answerFrom(accounts.get(account) ?? emptyAccount(), path, params);
   if (body) return { status: 200, body };
   if (resource !== path) return error(404, 'No such object.');
-  const checkouts =
-    path === '/v1/checkout/sessions' && (variant === 'managed' || variant === 'unmanaged')
+  if (path !== '/v1/checkout/sessions') return list([]);
+  const newest =
+    variant === 'managed' || variant === 'unmanaged'
       ? [
           {
             ...{ id: 'cs_preview', object: 'checkout.session' },
@@ -190,5 +207,14 @@ export const stripeStandIn: StripeTransport = async ({
           },
         ]
       : [];
-  return list(checkouts);
+  const { gte = 0, lt = Infinity } = (params.created ?? {}) as { gte?: number; lt?: number };
+  const all = [...newest, ...(checkouts.get(account) ?? [])]
+    .filter((s) => Number(s.created) >= gte && Number(s.created) < lt)
+    .sort((a, b) => Number(b.created) - Number(a.created));
+  const start = params.starting_after
+    ? all.findIndex((s) => s.id === params.starting_after) + 1
+    : 0;
+  const end = start + Number(params.limit ?? 10);
+  const answer = list(all.slice(start, end));
+  return { ...answer, body: { ...answer.body, has_more: all.length > end } };
 };

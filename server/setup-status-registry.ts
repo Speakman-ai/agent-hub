@@ -49,6 +49,8 @@ export interface SetupItem {
    * It must need the Admin role and answer with `{ session }`.
    */
   setupPath?: string;
+  /** Only a person can put it right, so the product owner plans nothing for it. */
+  onlyPerson?: true;
   /**
    * Whether the Hub has looked and it is not there, so that the product owner has to plan
    * it like a row that fails. Left out, a missing row is only told to it.
@@ -75,6 +77,8 @@ export function registerSetupItem(item: SetupItem): () => void {
 export function setupItems(): SetupItem[] {
   return [...items.values()].sort((a, b) => a.order - b.order);
 }
+
+export const onlyPersonCanFix = (id: string): boolean => items.get(id)?.onlyPerson ?? false;
 
 export const epicHasToBring = (id: string, project: Project, org: DbHandle): boolean =>
   items.get(id)?.epicHasToBring?.(project, org) ?? false;

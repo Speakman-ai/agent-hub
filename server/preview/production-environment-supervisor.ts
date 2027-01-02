@@ -79,7 +79,11 @@ import {
   reserveMigration,
 } from './production-database-store.js';
 import { withPlansPlaceholder, withProductionPlans } from '../billing/plan-catalog.js';
-import { withStripeKeys, withStripePlaceholders } from '../billing/stripe-app-env.js';
+import {
+  noteAppKeyGiven,
+  withStripeKeys,
+  withStripePlaceholders,
+} from '../billing/stripe-app-env.js';
 import { ensureMailSender, withMailCredentials, withMailPlaceholders } from './production-email.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './production-environment-event.js';
 import { PRODUCTION_ENVIRONMENT, removeProductionEnvironment } from './production-environment.js';
@@ -868,6 +872,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           withStripeKeys(i, withMailCredentials(i, plan)),
           now(),
         );
+        noteAppKeyGiven(i, i.id, plan, now());
         noteSecretsGiven(i.id, hostedSecretsOf(i));
         const archiveUrl = await store.downloadUrl(imageKey);
         const productionStart = {

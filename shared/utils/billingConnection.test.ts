@@ -5,6 +5,8 @@ import {
   connectionBadge,
   managedPaymentsNote,
   unconfirmedWritesNote,
+  type StripeConnectionWire,
+  type StripeRefused,
 } from './billingConnection.js';
 import { billingConnectionExample, stripeConnectionExample } from './billingConnection.testkit.js';
 
@@ -23,6 +25,26 @@ describe('the badge of a Stripe connection', () => {
     // Somebody chose ordinary Checkout for the sandbox, and a checkout used it.
     expect(connectionBadge(off(false))).toEqual({ label: 'Connected', tone: 'ok' });
     expect(managedPaymentsNote(off(false).managedPayments)).toContain('ordinary Stripe Checkout');
+  });
+});
+
+describe('what the app reports that Stripe refuses it', () => {
+  const reported = (what: StripeRefused, over: Partial<StripeConnectionWire> = {}) =>
+    stripeConnectionExample({ refusals: [{ what, since: 1, lastAt: 2 }], ...over });
+  const off = { managedPayments: { expected: true, state: 'off', from: 'stripe', at: 1 } } as const;
+
+  it('has a badge of its own only while nothing is known that says more', () => {
+    expect(connectionBadge(reported('checkout')).label).toBe('Checkouts refused');
+    expect(connectionBadge(reported('checkout', off)).label).toBe('Managed Payments off');
+    expect(connectionBadge(reported('portal_permission')).label).toBe('Key problem');
+    expect(connectionBadge(reported('checkout_permission', off)).label).toBe('Key problem');
+  });
+
+  it('puts Managed Payments in doubt only when the cause is open', () => {
+    const note = (c: StripeConnectionWire) => managedPaymentsNote(c.managedPayments, c.refusals);
+    expect(note(reported('checkout'))).toMatch(/^Not certain/);
+    expect(note(reported('checkout', off))).toMatch(/^Not active/);
+    expect(note(reported('checkout_permission'))).toMatch(/^Active/);
   });
 });
 

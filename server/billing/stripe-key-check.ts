@@ -167,7 +167,16 @@ export interface KeyCheck {
   /** The account Stripe said each key belongs to. */
   accounts: Record<StripeKeyName, string | null>;
   /** The newest checkout, which says whether Managed Payments was used for it. */
-  newestCheckout: { managed: boolean; at: number } | null;
+  newestCheckout: CheckoutSeen | null;
+}
+
+/** A Checkout Session, by what the Hub goes by. Nothing of its buyer is taken. */
+export interface CheckoutSeen {
+  /** Null when Stripe did not say. */
+  managed: boolean | null;
+  at: number;
+  /** The site its buyer returns to, which tells whose it is. Null for a Payment Link's. */
+  returnsTo: string | null;
 }
 
 /** Stripe's keys by what they start with. */
@@ -216,12 +225,68 @@ function outcomeOf({ status, body }: StripeResponse): Outcome {
 const accountIn = (body: unknown): string | null =>
   /\bon account\W{0,3}(acct_[A-Za-z0-9]+)/.exec(stripeErrorOf(body).message)?.[1] ?? null;
 
-function newestCheckoutIn(body: unknown): KeyCheck['newestCheckout'] {
-  const session = (body as { data?: Array<Record<string, any>> } | null)?.data?.[0];
-  const managed = session?.managed_payments?.enabled;
-  return typeof managed === 'boolean' && typeof session?.created === 'number'
-    ? { managed, at: session.created * 1000 }
-    : null;
+function originOf(url: unknown): string | null {
+  try {
+    return new URL(String(url)).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** Newest first, as Stripe lists them. */
+function checkoutsIn(body: unknown): CheckoutSeen[] {
+  const { data } = (body ?? {}) as { data?: unknown };
+  if (!Array.isArray(data)) return [];
+  return (data as Array<Record<string, any> | null>).flatMap((session) => {
+    if (typeof session?.created !== 'number') return [];
+    const managed = session.managed_payments?.enabled;
+    return [
+      {
+        ...{ managed: typeof managed === 'boolean' ? managed : null, at: session.created * 1000 },
+        returnsTo: session.payment_link ? null : originOf(session.success_url),
+      },
+    ];
+  });
+}
+
+/** What `starting_after` has to be for the next page, or null after the last one. */
+function nextPageOf(body: unknown): string | null {
+  const { data, has_more: more } = (body ?? {}) as { data?: unknown; has_more?: unknown };
+  const last = Array.isArray(data) ? (data.at(-1) as { id?: unknown } | undefined)?.id : null;
+  return more === true && typeof last === 'string' ? last : null;
+}
+
+const CHECKOUTS = '/v1/checkout/sessions';
+
+export interface AppKeyLook {
+  outcome: 'allowed' | 'denied' | 'refused' | 'unknown';
+  checkouts: CheckoutSeen[];
+  next: string | null;
+}
+
+/**
+ * What one read with the app key shows after the app said that Stripe refused it something.
+ * The Hub key has no permission on checkouts, so it is the app key that reads here, as in
+ * the daily check. Stripe has no list of portal sessions, so nothing shows that one opened.
+ */
+export async function lookAtAppKey(
+  key: string,
+  permission: 'Checkout Sessions' | 'Customer Portal',
+  more: StripeParams = {},
+): Promise<AppKeyLook> {
+  const { path } = NEEDED.app.find((p) => p.permission === permission)!;
+  try {
+    const res = await askStripe({ key, method: 'GET', path, params: { limit: 1, ...more } });
+    const outcome = outcomeOf(res);
+    const listed = path === CHECKOUTS && outcome === 'allowed';
+    return {
+      outcome: outcome === 'silent' || outcome === 'unavailable' ? 'unknown' : outcome,
+      checkouts: listed ? checkoutsIn(res.body) : [],
+      next: listed ? nextPageOf(res.body) : null,
+    };
+  } catch {
+    return { outcome: 'unknown', checkouts: [], next: null };
+  }
 }
 
 interface OneKey {
@@ -268,8 +333,8 @@ async function checkKey(name: StripeKeyName, key: string): Promise<OneKey> {
     } else if (!needed && outcome === 'allowed') {
       found.problems.push({ key: name, what: 'forbidden', permission });
     }
-    if (path === '/v1/checkout/sessions' && outcome === 'allowed') {
-      found.newestCheckout = newestCheckoutIn(res.body);
+    if (path === CHECKOUTS && outcome === 'allowed') {
+      found.newestCheckout = checkoutsIn(res.body)[0] ?? null;
     }
   }
   return found;

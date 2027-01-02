@@ -5,19 +5,23 @@ import { setStripeTransport } from '../billing/stripe-client.js';
 import { readBillingPlans } from '../billing/plan-catalog.js';
 import { checkKeys } from '../billing/stripe-key-check.js';
 import { readBillingConnection } from '../billing/stripe-connection.js';
+import { queryLogRecords } from '../logs/logs-db.js';
 import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { findProject } from '../project-model.js';
 import { autonomy } from '../test/autonomy.js';
 import { createProject, getRequest } from '../test/helpers.js';
 import { createUser } from '../users-store.js';
+import { seedProductionDomain } from './production-environment.js';
 import {
   PREVIEW_STRIPE_KEYS,
   PREVIEW_STRIPE_KEYS_MEANWHILE,
+  seedOrdinaryRefusal,
   seedStripe,
   startStripeStandIn,
   type SeedStripe,
 } from './stripe.js';
+import { connectionBadge, refusalNote } from '../../shared/utils/billingConnection.js';
 import { SLOW_WRITE_MS, standInKey, stripeStandIn } from './stripe-stand-in.js';
 
 beforeAll(async () => {
@@ -55,6 +59,51 @@ it('has one notice per fault, though the daily check ran twice', async () => {
     'self-running-payments-key-gone: a Stripe key stopped working',
     'self-running-payments-managed-off: Managed Payments is turned off',
   ]);
+});
+
+it('has an app that reported a refusal in every state, each told once', async () => {
+  // As in a preview, whose projects have a web address by then.
+  vi.stubEnv('AGENT_HUB_PREVIEW_FIXTURE', '1');
+  seedProductionDomain('any');
+  const before = titles().length;
+  const shown = async (kind: SeedStripe) => {
+    const { live } = await seeded(kind);
+    return [connectionBadge(live).label, live!.refusals.map(refusalNote).join()];
+  };
+  expect(await shown('checkout-refused')).toEqual([
+    'Checkouts refused',
+    expect.stringContaining('does not say why'),
+  ]);
+  expect(await shown('checkout-other-error')).toEqual(['Connected', '']);
+  expect(await shown('checkout-again')).toEqual(['Connected', '']);
+  expect(await shown('app-key-checkout')).toEqual([
+    'Key problem',
+    expect.stringContaining('"Checkout Sessions"'),
+  ]);
+  expect(await shown('app-key-portal')).toEqual([
+    'Key problem',
+    expect.stringContaining('"Customer Portal"'),
+  ]);
+  expect(await shown('app-key-fixed')).toEqual(['Connected', '']);
+  expect(titles().slice(before)).toEqual([
+    'self-running-payments-checkout-refused: Stripe refuses checkouts',
+    'self-running-payments-checkout-again: Stripe refuses checkouts',
+    'self-running-payments-checkout-again: checkouts work again',
+    'self-running-payments-app-key-checkout: the App key cannot start checkouts',
+    'self-running-payments-app-key-portal: the App key cannot open the customer portal',
+    'self-running-payments-app-key-fixed: the App key cannot start checkouts',
+    'self-running-payments-app-key-fixed: the App key can start checkouts again',
+  ]);
+  vi.unstubAllEnvs();
+});
+
+it('has the same line in the log of an ordinary project, where it means nothing', async () => {
+  await createProject({ id: 'ordinary', name: 'Ordinary' });
+  const before = titles().length;
+  for (let n = 0; n < 2; n++) seedOrdinaryRefusal('ordinary');
+  const { records } = queryLogRecords({ projectId: 'ordinary', text: 'AGENT_HUB_STRIPE_REFUSED' });
+  expect(records).toHaveLength(1);
+  expect(titles()).toHaveLength(before);
 });
 
 it('has an account an agent asked to disconnect', async () => {

@@ -7,9 +7,10 @@ import { runInOrg } from '../org-context.js';
 import { openOrgDatabases, type OrgDatabase } from '../org-databases.js';
 import type { Project } from '../types.js';
 import { STRIPE_CONNECTION_EVENT } from './stripe-connection-event.js';
-import { checkStripeConnection, forgetStripe } from './stripe-connection.js';
+import { checkStripeConnection, forgetStripe, lookAtRefusals } from './stripe-connection.js';
 import {
   listDueStripeConnections,
+  listRefusedStripeConnections,
   listStripeConnectionOrgs,
   listStripeProjects,
   listUnsentStripeNotices,
@@ -89,6 +90,8 @@ export function createStripeConnectionWatch(deps: StripeWatchDeps) {
         forgetGoneOrganizations();
         for (const c of listDueStripeConnections(now()))
           await checkStripeConnection(c, c.mode, now);
+        // Not once a day: nobody may be able to pay until it is over.
+        for (const c of listRefusedStripeConnections()) await lookAtRefusals(c, now);
         await sendNotices();
       } catch (err) {
         console.error('[stripe] the round failed:', err);

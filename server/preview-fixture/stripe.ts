@@ -15,21 +15,39 @@
  *     where every further write is answered after two minutes ({@link PREVIEW_STRIPE_KEYS_MEANWHILE}
  *     connect another account in that time);
  *   - `price-read-only`: connected and without a plan, with a Hub key that cannot write;
- *   - `key-gone`, `managed-off`: connected, and two daily checks found the fault.
+ *   - `key-gone`, `managed-off`: connected, and two daily checks found the fault;
+ *   - those of {@link REFUSED_SEEDS}: connected three hours ago, with a production app that
+ *     printed the line for refused sessions, and in two of them a checkout after that.
  */
 import { currentPrice, listPlans } from '../billing/plan-catalog-store.js';
 import { reconcilePlans } from '../billing/plan-reconcile.js';
 import { changePlans, type PlanActor } from '../billing/price-change.js';
 import { setStripeTransport } from '../billing/stripe-client.js';
+import { stripeRefusalLine, type StripeRefusal } from '../billing/stripe-refusal-line.js';
+import { stripeRefusalsSettled } from '../billing/stripe-refusals.js';
 import { createStripeConnectionWatch } from '../billing/stripe-connection-watch.js';
 import {
   getStripeConnection,
   latestStripeRequest,
+  saveAppKeyGiven,
   saveStripeConnection,
 } from '../billing/stripe-connection-store.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
+import { normalizeAhBatch } from '../logs/log-ingest.js';
+import { buildRedactionConfig } from '../logs/log-redaction.js';
+import { createLogSource, listLogSources } from '../logs/log-sources-store.js';
+import { insertLogRecords } from '../logs/logs-db.js';
 import { handleBroadcastForNotifications } from '../notification-fanout.js';
 import { getActiveOrgId } from '../orgs.js';
+import {
+  getInstance,
+  insertInstance,
+  patchInstance,
+  setCurrentInstanceId,
+} from '../preview/production-environment-store.js';
+import { storeOutput } from '../preview/production-output.js';
+import { ensureAddressLabel } from '../preview/production-domains-store.js';
+import { publicUrlOf } from '../preview/production-domains.js';
 import { findProject } from '../project-model.js';
 import type { BroadcastFn, Project } from '../types.js';
 import { getUserById } from '../users-store.js';
@@ -37,6 +55,7 @@ import { STRIPE_MODES } from '../../shared/utils/billingConnection.js';
 import type { PlanCommand, PlanInput } from '../../shared/utils/billingPlans.js';
 import {
   standInAccount,
+  standInCheckout,
   standInKey,
   standInSubscribers,
   stripeStandIn,
@@ -57,9 +76,34 @@ export type SeedStripe =
   | 'slow-live'
   | 'slow-sandbox'
   | 'key-gone'
-  | 'managed-off';
+  | 'managed-off'
+  | SeedRefused;
 
-const DAY = 24 * 60 * 60_000;
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+const refused = (
+  session: StripeRefusal['session'],
+  status: number,
+  code: string | null,
+): StripeRefusal => ({ session, status, type: 'invalid_request_error', code });
+const WITHOUT_REASON = refused('checkout', 400, null);
+const NO_PERMISSION = 'more_permissions_required';
+
+/** What each app printed, two hours ago and a few minutes later, and whether a checkout followed. */
+const REFUSED_SEEDS = {
+  'checkout-refused': { said: [WITHOUT_REASON, WITHOUT_REASON, WITHOUT_REASON], then: false },
+  'checkout-other-error': { said: [refused('checkout', 400, 'resource_missing')], then: false },
+  'checkout-again': { said: [WITHOUT_REASON, WITHOUT_REASON], then: true },
+  'app-key-checkout': {
+    said: [refused('checkout', 403, NO_PERMISSION), refused('checkout', 403, NO_PERMISSION)],
+    then: false,
+  },
+  'app-key-portal': { said: [refused('portal', 403, NO_PERMISSION)], then: false },
+  'app-key-fixed': { said: [refused('checkout', 403, NO_PERMISSION)], then: true },
+} as const satisfies Record<string, { said: readonly StripeRefusal[]; then: boolean }>;
+type SeedRefused = keyof typeof REFUSED_SEEDS;
+const isRefused = (kind: SeedStripe): kind is SeedRefused => kind in REFUSED_SEEDS;
 
 /** The account in the keys of each project, as the feature map names them. */
 const accountFor = (projectId: string): string =>
@@ -128,6 +172,7 @@ export async function seedStripe(
 ): Promise<void> {
   const key = { orgId: getActiveOrgId(), projectId: project.id };
   if (kind in PREVIEW_STRIPE_KEYS || latestStripeRequest(key)) return;
+  if (isRefused(kind)) return seedRefused(project, kind, deps, now);
   if (STRIPE_MODES.some((mode) => getStripeConnection(key, mode))) return;
   const account = accountFor(project.id);
   const fault = APP_KEY[kind];
@@ -144,14 +189,7 @@ export async function seedStripe(
   connect(account, kind === 'price-read-only' ? 'readonly' : 'ok');
   if (fault) {
     // Two rounds of the daily check, which find the same and tell it once.
-    for (const at of [now - 2 * DAY, now - DAY + 60_000]) {
-      await createStripeConnectionWatch({
-        findProject,
-        now: () => at,
-        projectViewers: () => [],
-        notify: (event) => handleBroadcastForNotifications(event, { broadcast: deps.broadcast }),
-      }).tick();
-    }
+    for (const at of [now - 2 * DAY, now - DAY + 60_000]) await round(deps.broadcast, at);
   }
   if (kind === 'price-applied' || kind === 'price-asked' || kind === 'price-move') {
     await seedPrices(project, kind);
@@ -168,6 +206,81 @@ export async function seedStripe(
       [AGENT_HUB_SESSION_ID_HEADER]: `${project.id}-payments`,
     });
   }
+}
+
+const round = (broadcast: BroadcastFn, at: number): Promise<void> =>
+  createStripeConnectionWatch({
+    findProject,
+    now: () => at,
+    projectViewers: () => [],
+    notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+  }).tick();
+
+/** Through the Hub's own way from a line of output to the notice. */
+async function seedRefused(
+  project: Project,
+  kind: SeedRefused,
+  { broadcast }: { broadcast: BroadcastFn },
+  now: number,
+): Promise<void> {
+  const key = { orgId: getActiveOrgId(), projectId: project.id };
+  const { said, then } = REFUSED_SEEDS[kind];
+  const accountId = standInAccount('live', accountFor(project.id));
+  const start = now - 180 * MINUTE;
+  const id = `fixture-${project.id}`;
+  const isNew = !getStripeConnection(key, 'live') && !getInstance(id);
+  if (isNew) {
+    const appKey = standInKey('live', 'app', accountFor(project.id));
+    saveStripeConnection({
+      ...{ ...key, mode: 'live', accountId, accountFrom: 'stripe', webhookSecret: null },
+      ...{ hubKey: standInKey('live', 'hub', accountFor(project.id)), appKey },
+      ...{ managedExpected: true, managedState: 'active', managedFrom: 'person' },
+      ...{ managedAt: start, now: start, nextCheckAt: start + DAY },
+      connectedBy: project.autonomy!.ownerUserId,
+    });
+    insertInstance({
+      ...{ ...key, id, slot: 'live', size: 'small', commitSha: 'a'.repeat(40), imageId: id },
+      ...{ copyPlanOf: null, startedBy: null, now: start },
+    });
+    const live = { state: 'live', liveSince: start + MINUTE, address: '172.30.0.9', port: 3000 };
+    patchInstance(id, live as Parameters<typeof patchInstance>[1], start + MINUTE);
+    setCurrentInstanceId(key.orgId, key.projectId, id, start);
+    saveAppKeyGiven(key, id, appKey, start + MINUTE);
+    for (const [n, refusal] of said.entries()) {
+      const at = now - (120 - 5 * n) * MINUTE;
+      const line = {
+        ...{ at: new Date(at).toISOString().replace('Z', '000000Z'), stream: 'stdout' as const },
+        text: stripeRefusalLine(refusal),
+      };
+      const batch = { instanceId: id, service: 'web', lines: [line], cut: false };
+      storeOutput({ project, instance: getInstance(id)!, batch, mask: (text) => text, now: at });
+      await stripeRefusalsSettled();
+    }
+  }
+  // Only in memory, so on every boot.
+  if (then) {
+    ensureAddressLabel(key);
+    const returnsTo = publicUrlOf(project.id) ?? undefined;
+    standInCheckout(accountId, now - 30 * MINUTE, { returnsTo });
+  }
+  if (isNew) await round(broadcast, now);
+}
+
+/** The same line in the log of a project created without the option means nothing. */
+export function seedOrdinaryRefusal(projectId: string, now = Date.now()): void {
+  const name = 'ledger-web';
+  if (listLogSources(projectId).some((s) => s.name === name)) return;
+  const at = { projectId, name, serviceName: name, environment: 'production' };
+  const { id: sourceId } = createLogSource(at, now);
+  const line = { timeUnixMillis: now - 20 * MINUTE, body: stripeRefusalLine(WITHOUT_REASON) };
+  const { records } = normalizeAhBatch(
+    { records: [line] },
+    {
+      ...{ projectId, sourceId, nowMs: now, redaction: buildRedactionConfig() },
+      ...{ defaultServiceName: name, defaultEnvironment: 'production' },
+    },
+  );
+  insertLogRecords(records, now);
 }
 
 /** Twelve people subscribed to "Pro" at 20 USD before anything happened to its price. */

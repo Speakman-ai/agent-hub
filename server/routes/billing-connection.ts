@@ -29,7 +29,11 @@ import { getActiveOrgId } from '../orgs.js';
 import { isAgentCaller, isPersonStart } from '../person-caller.js';
 import { hasAtLeastRole, requireRole } from '../roles.js';
 import type { Project, RouteDeps, SessionRow } from '../types.js';
-import { STRIPE_KEY_NAMES, STRIPE_MODES } from '../../shared/utils/billingConnection.js';
+import {
+  STRIPE_KEY_NAMES,
+  STRIPE_MODES,
+  STRIPE_REFUSED,
+} from '../../shared/utils/billingConnection.js';
 import { callingSessionId } from './qa-route-helpers.js';
 
 const Params = z.object({ projectId: z.string() });
@@ -95,6 +99,22 @@ const Connection = registerComponent(
           '`stripe`: seen on the newest checkout. `person`: confirmed when it was connected, since Stripe does not report it to keys.',
       }),
       at: z.number().nullable(),
+    }),
+    refusals: z
+      .array(
+        z.object({
+          what: z.enum(STRIPE_REFUSED),
+          since: z.number(),
+          lastAt: z.number().openapi({ description: 'When the app last reported it.' }),
+        }),
+      )
+      .openapi({
+        description:
+          'What the running app reports that Stripe refuses it, which Stripe has not confirmed. `checkout`: checkouts, for a reason Stripe does not name. The others: the app key has no Write on Checkout Sessions or Customer Portal. Empty for a sandbox.',
+      }),
+    appHasKey: z.boolean().nullable().openapi({
+      description:
+        'Whether the running app is known to have been started with this app key. When false, what Stripe refuses it is not in `refusals` before its next deploy or start. Null for a sandbox and while no app runs.',
     }),
     unconfirmedWrites: z
       .array(z.object({ key: z.enum(STRIPE_KEY_NAMES), permission: z.string() }))
