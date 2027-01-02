@@ -1,4 +1,4 @@
--- Schema of release 2.31.354. Written by the release workflow; do not edit.
+-- Schema of release 2.31.355. Written by the release workflow; do not edit.
 CREATE TABLE hub_database_file (
     key         TEXT PRIMARY KEY CHECK(key = 'file'),
     file        TEXT NOT NULL,
@@ -1606,6 +1606,7 @@ CREATE TABLE goal_measure_values (
       value REAL NOT NULL,
       read_at TEXT NOT NULL,
       entered_by TEXT,
+      basis TEXT,
       PRIMARY KEY (project_id, measure_key, day)
     ) WITHOUT ROWID;
 CREATE TABLE goal_measure_gaps (
@@ -1614,6 +1615,7 @@ CREATE TABLE goal_measure_gaps (
       day TEXT NOT NULL,
       reason TEXT NOT NULL,
       read_at TEXT NOT NULL,
+      basis TEXT,
       PRIMARY KEY (project_id, measure_key, day)
     ) WITHOUT ROWID;
 CREATE TABLE project_goal_edits (
@@ -2379,6 +2381,7 @@ CREATE TABLE product_owner_runs (
     active_ms       INTEGER NOT NULL DEFAULT 0,
     measure_before  REAL,
     measure_before_at INTEGER,
+    measure_before_basis TEXT,
     epic_started_at INTEGER,
     epic_shipped_at INTEGER,
     result_json     TEXT,
