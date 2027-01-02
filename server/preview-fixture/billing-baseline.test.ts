@@ -3,8 +3,9 @@ import type { AppPlans } from '../../shared/utils/billingPlans.js';
 import '../test/setup.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { billingCheckStanding, billingStanding } from '../billing/billing-baseline.js';
-import { readBillingCheck } from '../billing/billing-check-store.js';
+import { readBillingCheck, type BillingCheckRecord } from '../billing/billing-check-store.js';
 import { BILLING_CARD_SOURCE } from '../billing/billing-site-watch.js';
+import { listAppliedPlanChanges } from '../billing/plan-catalog-store.js';
 import { setStripeTransport } from '../billing/stripe-client.js';
 import { getDb, getStmts } from '../db.js';
 import { launchPlanProblem } from '../launch-run-plan.js';
@@ -33,6 +34,30 @@ vi.mock('../session-ownership.js', async (importOriginal) => {
   return { ...real, resolveOwnerUserId: () => 'billing-owner' };
 });
 
+/** Every check as it was stored, oldest first, with the cards and the catalog of that moment. */
+const stored = vi.hoisted(
+  () =>
+    [] as Array<{
+      projectId: string;
+      check: BillingCheckRecord;
+      cards: KanbanCardRow[];
+      plans: string[];
+    }>,
+);
+vi.mock('../billing/billing-check-store.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../billing/billing-check-store.js')>();
+  const saveBillingCheck: typeof real.saveBillingCheck = (db, projectId, kind, record) => {
+    real.saveBillingCheck(db, projectId, kind, record);
+    stored.push({
+      projectId,
+      check: real.readBillingCheck(db, projectId, kind)!,
+      cards: cards({ id: projectId }),
+      plans: sandboxPlans(projectId),
+    });
+  };
+  return { ...real, saveBillingCheck };
+});
+
 let request: Awaited<ReturnType<typeof getRequest>>;
 beforeAll(async () => {
   request = await getRequest();
@@ -57,7 +82,11 @@ async function seeded(kind: SeedBilling): Promise<Project> {
   return project;
 }
 const keyOf = (p: Project) => ({ orgId: getActiveOrgId(), projectId: p.id });
-const cards = (p: Project): KanbanCardRow[] =>
+const sandboxPlans = (projectId: string): string[] =>
+  (JSON.parse(appPlans({ orgId: getActiveOrgId(), projectId }, 'sandbox')) as AppPlans).plans.map(
+    (p) => `${p.name}: ${p.billing}`,
+  );
+const cards = (p: Pick<Project, 'id'>): KanbanCardRow[] =>
   getDb()
     .prepare(
       `SELECT c.* FROM kanban_cards c JOIN kanban_boards b ON b.id = c.board_id
@@ -133,4 +162,105 @@ it('generates the three approved readiness cases through the checker and sandbox
     expect(billingStanding(getDb(), keyOf(fallback)).find((s) => s.id === id)!.state).toBe('ready');
   }
   expect(cards(fallback)).toEqual([]);
+}, 60_000);
+
+it('finds only the accepted wrong signature, at both seedings and with one card', async () => {
+  vi.useRealTimers();
+  const project = await seeded('signature_accepted');
+  const checks = stored.filter((s) => s.projectId === project.id);
+  expect(checks).toHaveLength(2);
+  const [first, second] = checks as [(typeof checks)[0], (typeof checks)[0]];
+  expect(second.check.versionAt).toBeGreaterThan(first.check.versionAt);
+  expect(second.check.deploymentId).not.toBe(first.check.deploymentId);
+  for (const { check } of checks) {
+    expect(check.faults).toEqual([
+      {
+        item: 'stripe_webhook',
+        code: 'webhook-unverified',
+        state: 'failing',
+        text: expect.stringContaining(
+          'The webhook answered 200 to an event with a wrong signature instead of refusing it with 400.',
+        ),
+        observed: true,
+      },
+    ]);
+    expect(check.unknown).toEqual({});
+  }
+  const [card] = first.cards;
+  expect(card).toMatchObject({ id: first.check.cardId, source_id: first.check.deploymentId });
+  expect(card!.description).toContain(first.check.faults[0]!.text);
+  expect(card!.description).toContain('setup:stripe_webhook');
+  expect(card!.description).not.toContain('setup:paywall');
+  expect(second.check.cardId).toBe(card!.id);
+  expect(cards(project)).toEqual([card]);
+  const states = Object.fromEntries(
+    billingStanding(getDb(), keyOf(project)).map((s) => [s.id, s.state]),
+  );
+  expect(states).toMatchObject({
+    stripe_checkout: 'ready',
+    stripe_webhook: 'failing',
+    paywall: 'ready',
+  });
+}, 60_000);
+
+it('keeps earlier faults and their card once no subscription plan is left to test', async () => {
+  vi.useRealTimers();
+  const project = await seeded('no_subscription_plan');
+  const checks = stored.filter((s) => s.projectId === project.id);
+  // The first seeding finds the faults and then removes the plans; the second looks once more.
+  expect(checks).toHaveLength(3);
+  const [failed, ...undecided] = checks as [(typeof checks)[0], ...typeof checks];
+
+  expect(failed.plans).toEqual(['Starter: free', 'Pro: month', 'Team: month']);
+  const text = expect.stringContaining('did not turn the account to paid');
+  expect(failed.check.faults).toEqual([
+    {
+      ...{ item: 'stripe_webhook', code: 'event-does-not-unlock' },
+      ...{ state: 'failing', text, observed: true },
+    },
+    {
+      ...{ item: 'paywall', code: 'paywall-not-seen-open' },
+      ...{ state: 'failing', text, observed: true },
+    },
+  ]);
+  expect(failed.check.unknown).toEqual({});
+  const [card] = failed.cards;
+  expect(card).toMatchObject({ id: failed.check.cardId, source_id: failed.check.deploymentId });
+  expect(card!.description).toContain(failed.check.faults[0]!.text);
+  expect(card!.description).toContain('setup:stripe_webhook');
+  expect(card!.description).toContain('setup:paywall');
+
+  let before = failed;
+  for (const [i, now] of undecided.entries()) {
+    expect(now.plans).toEqual(['Starter: free']);
+    expect(now.check.versionAt).toBeGreaterThan(before.check.versionAt);
+    expect(now.check.checkedAt).toBeGreaterThan(before.check.checkedAt);
+    expect(now.check.deploymentId).not.toBe(before.check.deploymentId);
+    const unknown = {
+      reason: expect.stringContaining('no complete subscription plan'),
+      deploys: i + 1,
+    };
+    expect(now.check.unknown).toEqual({
+      stripe_checkout: unknown,
+      stripe_webhook: unknown,
+      paywall: unknown,
+    });
+    expect(now.check.faults).toEqual(
+      failed.check.faults.map((fault) => ({ ...fault, observed: false })),
+    );
+    expect(now.check.cardId).toBe(card!.id);
+    // The whole row: neither moved, closed nor rewritten.
+    expect(now.cards).toEqual([card]);
+    before = now;
+  }
+
+  // Seeding again does not bring the plans back only to remove them once more.
+  const changesSince = (since: number) =>
+    listAppliedPlanChanges(keyOf(project), since, Number.MAX_SAFE_INTEGER);
+  expect(changesSince(failed.check.versionAt)).not.toEqual([]);
+  expect(changesSince(undecided[0]!.check.versionAt)).toEqual([]);
+  expect(readBillingCheck(getDb(), project.id, 'sandbox')).toEqual(before.check);
+  expect(sandboxPlans(project.id)).toEqual(['Starter: free']);
+  expect(cards(project)).toEqual([card]);
+  expect(billingCheckStanding(getDb(), keyOf(project), 'sandbox').state).toBe('unknown');
 }, 60_000);
